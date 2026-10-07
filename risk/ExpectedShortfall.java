@@ -1,122 +1,45 @@
 package risk;
 
-import java.util.Arrays;
 import java.util.Objects;
+import util.Checks;
 
-/**
- * Computes Expected Shortfall from an empirical Monte Carlo
- * loss distribution.
- *
- * <p>Expected Shortfall at confidence level alpha corresponds
- * to the average loss in the worst (1 - alpha) fraction of
- * simulated scenarios.</p>
- *
- * <p>When the empirical tail size is not an integer,
- * fractional weighting is applied to the boundary observation.</p>
- */
+/** Average of the worst (1 - alpha) mass, including a fractional boundary. */
 public final class ExpectedShortfall implements RiskMeasure {
-
-    /**
-     * Computes Expected Shortfall for an empirical
-     * loss distribution.
-     *
-     * @param lossDistribution simulated loss distribution
-     * @param confidenceLevel confidence level strictly between 0 and 1
-     * @return Expected Shortfall
-     */
     @Override
-    public double compute(
-            double[] lossDistribution,
-            double confidenceLevel) {
-
-        validateInputs(
-                lossDistribution,
-                confidenceLevel
-        );
-
-        double[] sortedLosses =
-                lossDistribution.clone();
-
-        Arrays.sort(sortedLosses);
-
-        int n = sortedLosses.length;
-
-        double quantilePosition =
-                confidenceLevel * n;
-
-        int firstTailIndex =
-                (int) Math.floor(quantilePosition);
-
-        double fractionalWeight =
-                firstTailIndex + 1
-                        - quantilePosition;
-
-        double tailSum = 0.0;
-
-        /*
-         * If quantilePosition is not an integer,
-         * the boundary observation contributes only
-         * partially to the tail.
-         */
-        if (fractionalWeight < 1.0
-                && firstTailIndex < n) {
-
-            tailSum += fractionalWeight
-                    * sortedLosses[firstTailIndex];
-
-            firstTailIndex++;
-        }
-
-        /*
-         * Add all observations strictly inside
-         * the worst tail.
-         */
-        for (int i = firstTailIndex; i < n; i++) {
-            tailSum += sortedLosses[i];
-        }
-
-        double tailSize =
-                n * (1.0 - confidenceLevel);
-
-        return tailSum / tailSize;
+    public double compute(double[] losses, double alpha) {
+        EmpiricalLossDistribution.validateConfidence(alpha);
+        return computeSorted(new EmpiricalLossDistribution(losses), alpha);
     }
 
-    /**
-     * Validates input parameters.
-     */
-    private static void validateInputs(
-            double[] lossDistribution,
-            double confidenceLevel) {
+    @Override
+    public double computeSorted(EmpiricalLossDistribution losses, double alpha) {
+        Objects.requireNonNull(losses, "losses");
+        EmpiricalLossDistribution.validateConfidence(alpha);
+        int n = losses.size();
+        double mass = n * (1.0 - alpha);
+        if (mass <= 1.0) return losses.get(n - 1);
 
-        Objects.requireNonNull(
-                lossDistribution,
-                "lossDistribution must not be null"
-        );
+        int whole = (int) Math.floor(mass);
+        double fraction = mass - whole;
+        int first = n - whole;
+        double low = losses.get(fraction > 0 ? first - 1 : first);
+        double high = losses.get(n - 1);
+        double scale = Math.max(Math.abs(low), Math.abs(high));
+        if (scale == 0) return 0;
 
-        if (lossDistribution.length == 0) {
-            throw new IllegalArgumentException(
-                    "lossDistribution must not be empty"
-            );
+        // Scaling prevents overflow; compensated summation reduces round-off.
+        double sum = 0, correction = 0;
+        if (fraction > 0) sum = fraction * (losses.get(first - 1) / scale);
+        for (int i = first; i < n; i++) {
+            if ((i & 4095) == 0) Checks.checkCancelled();
+            double y = losses.get(i) / scale - correction;
+            double next = sum + y;
+            correction = (next - sum) - y;
+            sum = next;
         }
 
-        for (double loss : lossDistribution) {
-
-            if (!Double.isFinite(loss)) {
-                throw new IllegalArgumentException(
-                        "lossDistribution must contain "
-                        + "only finite values"
-                );
-            }
-        }
-
-        if (!Double.isFinite(confidenceLevel)
-                || confidenceLevel <= 0.0
-                || confidenceLevel >= 1.0) {
-
-            throw new IllegalArgumentException(
-                    "confidenceLevel must be "
-                    + "strictly between 0 and 1"
-            );
-        }
+        // A weighted mean lies in [low, high]; enforce this against round-off.
+        double scaledMean = Math.max(low / scale, Math.min(high / scale, sum / mass));
+        return Checks.result(scale * scaledMean, "Expected Shortfall");
     }
 }
