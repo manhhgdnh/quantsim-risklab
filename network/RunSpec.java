@@ -14,7 +14,7 @@ import java.util.*;
 /** Network inputs, in row order. Rates are annual fractions, time is in years. */
 public record RunSpec(List<Asset> assets, double[][] correlation, double horizon,
                       int steps, int paths, long seed, int threads, Scheme scheme) {
-    public static final int MAX_ASSETS = 16, MAX_PATHS = 250_000, MAX_THREADS = 8;
+    public static final int MAX_ASSETS = 16, MAX_PATHS = 2_000_000, MAX_THREADS = 8;
     public record Asset(String symbol, double price, double quantity, double drift, double volatility) {
         public Asset {
             symbol = symbol.strip();
@@ -34,8 +34,8 @@ public record RunSpec(List<Asset> assets, double[][] correlation, double horizon
         if (!Double.isFinite(horizon) || horizon <= 0 || steps < 1 || steps > 4096)
             throw new IllegalArgumentException("Horizon positif et 1 à 4 096 pas requis.");
         if (paths < 1 || paths > MAX_PATHS || threads < 1 || threads > MAX_THREADS)
-            throw new IllegalArgumentException("Choisir 1 à 250 000 scénarios et 1 à 8 threads.");
-        if ((long) paths * steps * d * d > 500_000_000L || (long) paths * d > 1_000_000L)
+            throw new IllegalArgumentException("Choisir 1 à 2 000 000 scénarios et 1 à 8 threads.");
+        if ((long) paths * steps * d * d > 2_304_000_000L || (long) paths * d > 6_000_000L)
             throw new IllegalArgumentException("Charge excessive : réduire les scénarios, les pas ou les actifs.");
         Objects.requireNonNull(scheme);
         List<String> symbols = assets.stream().map(Asset::symbol).toList();
