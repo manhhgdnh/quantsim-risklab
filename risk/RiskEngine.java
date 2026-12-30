@@ -3,227 +3,73 @@ package risk;
 import finance.PnLCalculator;
 import finance.Portfolio;
 import finance.PortfolioPricer;
-import model.MarketState;
-import model.SimulationResult;
-import model.SimulationScenario;
-
-import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
+import model.MarketState;
+import model.SimulationResult;
+import model.SimulationScenario;
+import util.Checks;
 
-/**
- * Coordinates portfolio risk analysis from simulated
- * market scenarios.
- *
- * <p>The engine computes the P&L distribution, converts it
- * into a loss distribution, and evaluates Value at Risk and
- * Expected Shortfall for the requested confidence levels.</p>
- */
+/** Coordinates risk analysis for one fixed future horizon. */
 public final class RiskEngine {
-
-    private final PortfolioPricer portfolioPricer;
+    private final PortfolioPricer pricer;
     private final PnLCalculator pnlCalculator;
-    private final RiskMeasure valueAtRisk;
-    private final RiskMeasure expectedShortfall;
+    private final RiskMeasure valueAtRisk, expectedShortfall;
 
-    /**
-     * Creates a risk engine.
-     *
-     * @param portfolioPricer portfolio valuation service
-     * @param pnlCalculator P&L calculation service
-     * @param valueAtRisk Value at Risk implementation
-     * @param expectedShortfall Expected Shortfall implementation
-     */
-    public RiskEngine(
-            PortfolioPricer portfolioPricer,
-            PnLCalculator pnlCalculator,
-            RiskMeasure valueAtRisk,
-            RiskMeasure expectedShortfall) {
-
-        this.portfolioPricer =
-                Objects.requireNonNull(
-                        portfolioPricer,
-                        "portfolioPricer must not be null"
-                );
-
-        this.pnlCalculator =
-                Objects.requireNonNull(
-                        pnlCalculator,
-                        "pnlCalculator must not be null"
-                );
-
-        this.valueAtRisk =
-                Objects.requireNonNull(
-                        valueAtRisk,
-                        "valueAtRisk must not be null"
-                );
-
-        this.expectedShortfall =
-                Objects.requireNonNull(
-                        expectedShortfall,
-                        "expectedShortfall must not be null"
-                );
+    public RiskEngine(PortfolioPricer pricer, PnLCalculator pnlCalculator,
+                      RiskMeasure valueAtRisk, RiskMeasure expectedShortfall) {
+        this.pricer = Objects.requireNonNull(pricer, "portfolioPricer");
+        this.pnlCalculator = Objects.requireNonNull(pnlCalculator, "pnlCalculator");
+        this.valueAtRisk = Objects.requireNonNull(valueAtRisk, "valueAtRisk");
+        this.expectedShortfall = Objects.requireNonNull(expectedShortfall, "expectedShortfall");
     }
 
-    /**
-     * Performs the full portfolio risk analysis.
-     *
-     * @param portfolio portfolio being analyzed
-     * @param initialState initial market state
-     * @param scenarios simulated future market scenarios
-     * @param confidenceLevels requested confidence levels
-     * @return complete simulation result
-     */
-    public SimulationResult analyze(
-            Portfolio portfolio,
-            MarketState initialState,
-            List<SimulationScenario> scenarios,
-            double[] confidenceLevels) {
-
-        validateInputs(
-                portfolio,
-                initialState,
-                scenarios,
-                confidenceLevels
-        );
-
-        double initialPortfolioValue =
-                portfolioPricer.value(
-                        portfolio,
-                        initialState
-                );
-
-        double[] pnlDistribution =
-                pnlCalculator.calculateDistribution(
-                        portfolio,
-                        initialState,
-                        scenarios
-                );
-
-        double[] lossDistribution =
-                convertPnLToLoss(
-                        pnlDistribution
-                );
-
-        Map<Double, Double> varResults =
-                new LinkedHashMap<>();
-
-        Map<Double, Double> esResults =
-                new LinkedHashMap<>();
-
-        for (double confidenceLevel
-                : confidenceLevels) {
-
-            validateConfidenceLevel(
-                    confidenceLevel
-            );
-
-            double var =
-                    valueAtRisk.compute(
-                            lossDistribution,
-                            confidenceLevel
-                    );
-
-            double es =
-                    expectedShortfall.compute(
-                            lossDistribution,
-                            confidenceLevel
-                    );
-
-            varResults.put(
-                    confidenceLevel,
-                    var
-            );
-
-            esResults.put(
-                    confidenceLevel,
-                    es
-            );
+    public SimulationResult analyze(Portfolio portfolio, MarketState initial,
+                                    List<SimulationScenario> scenarios, double[] confidenceLevels) {
+        Objects.requireNonNull(portfolio, "portfolio");
+        Objects.requireNonNull(initial, "initialState");
+        double[] levels = validateLevels(confidenceLevels);
+        List<SimulationScenario> batch = List.copyOf(Objects.requireNonNull(scenarios));
+        if (batch.isEmpty()) throw new IllegalArgumentException("Empty scenarios");
+        double endTime = batch.get(0).getTerminalState().getTime();
+        if (endTime <= initial.getTime()) throw new IllegalArgumentException("Horizon must be future");
+        Set<Long> ids = new HashSet<>();
+        for (SimulationScenario scenario : batch) {
+            Checks.checkCancelled();
+            if (Double.compare(scenario.getTerminalState().getTime(), endTime) != 0) {
+                throw new IllegalArgumentException("Scenarios have different terminal times");
+            }
+            if (!ids.add(scenario.getScenarioId())) {
+                throw new IllegalArgumentException("Duplicate scenario ID: " + scenario.getScenarioId());
+            }
         }
 
-        return new SimulationResult(
-                initialPortfolioValue,
-                pnlDistribution,
-                varResults,
-                esResults
-        );
+        double initialValue = pricer.value(portfolio, initial);
+        double[] pnl = pnlCalculator.calculateDistribution(portfolio, initialValue, batch);
+        double[] losses = new double[pnl.length];
+        for (int i = 0; i < pnl.length; i++) losses[i] = -pnl[i];
+        EmpiricalLossDistribution distribution = new EmpiricalLossDistribution(losses);
+        Map<Double, Double> var = new TreeMap<>(), es = new TreeMap<>();
+        for (double alpha : levels) {
+            Checks.checkCancelled();
+            var.put(alpha, Checks.result(valueAtRisk.computeSorted(distribution, alpha), "VaR"));
+            es.put(alpha, Checks.result(expectedShortfall.computeSorted(distribution, alpha), "ES"));
+        }
+        return new SimulationResult(initialValue, pnl, var, es);
     }
 
-    /**
-     * Converts P&L values into losses.
-     *
-     * <pre>
-     * loss = -PnL
-     * </pre>
-     */
-    private static double[] convertPnLToLoss(
-            double[] pnlDistribution) {
-
-        double[] lossDistribution =
-                new double[pnlDistribution.length];
-
-        for (int i = 0;
-             i < pnlDistribution.length;
-             i++) {
-
-            lossDistribution[i] =
-                    -pnlDistribution[i];
+    public static double[] validateLevels(double[] levels) {
+        double[] copy = Objects.requireNonNull(levels, "confidenceLevels").clone();
+        if (copy.length == 0) throw new IllegalArgumentException("Empty confidence levels");
+        Set<Double> unique = new HashSet<>();
+        for (double alpha : copy) {
+            EmpiricalLossDistribution.validateConfidence(alpha);
+            if (!unique.add(alpha)) throw new IllegalArgumentException("Duplicate confidence level");
         }
-
-        return lossDistribution;
-    }
-
-    private static void validateInputs(
-            Portfolio portfolio,
-            MarketState initialState,
-            List<SimulationScenario> scenarios,
-            double[] confidenceLevels) {
-
-        Objects.requireNonNull(
-                portfolio,
-                "portfolio must not be null"
-        );
-
-        Objects.requireNonNull(
-                initialState,
-                "initialState must not be null"
-        );
-
-        Objects.requireNonNull(
-                scenarios,
-                "scenarios must not be null"
-        );
-
-        if (scenarios.isEmpty()) {
-            throw new IllegalArgumentException(
-                    "scenarios must not be empty"
-            );
-        }
-
-        Objects.requireNonNull(
-                confidenceLevels,
-                "confidenceLevels must not be null"
-        );
-
-        if (confidenceLevels.length == 0) {
-            throw new IllegalArgumentException(
-                    "confidenceLevels must not be empty"
-            );
-        }
-    }
-
-    private static void validateConfidenceLevel(
-            double confidenceLevel) {
-
-        if (!Double.isFinite(confidenceLevel)
-                || confidenceLevel <= 0.0
-                || confidenceLevel >= 1.0) {
-
-            throw new IllegalArgumentException(
-                    "confidenceLevel must be "
-                    + "strictly between 0 and 1"
-            );
-        }
+        return copy;
     }
 }

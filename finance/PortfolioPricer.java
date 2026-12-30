@@ -1,50 +1,18 @@
 package finance;
 
-import model.MarketState;
-
 import java.util.Objects;
+import model.MarketState;
+import util.Checks;
 
-/**
- * Computes the market value of a portfolio
- * under a given market state.
- */
+/** Values a fixed portfolio at one market state. */
 public final class PortfolioPricer {
-
-    /**
-     * Computes the total value of a portfolio.
-     *
-     * <p>The portfolio value is defined as:</p>
-     *
-     * <pre>
-     * V = sum(quantity_i * instrumentValue_i)
-     * </pre>
-     *
-     * @param portfolio portfolio to value
-     * @param marketState market state used for valuation
-     * @return total portfolio value
-     *
-     * @throws NullPointerException if portfolio or marketState is null
-     */
-    public double value(
-            Portfolio portfolio,
-            MarketState marketState) {
-
-        Objects.requireNonNull(
-                portfolio,
-                "portfolio must not be null"
-        );
-
-        Objects.requireNonNull(
-                marketState,
-                "marketState must not be null"
-        );
-
-        double totalValue = 0.0;
-
+    public double value(Portfolio portfolio, MarketState state) {
+        Objects.requireNonNull(portfolio, "portfolio");
+        Objects.requireNonNull(state, "marketState");
+        double total = 0;
         for (Position position : portfolio.getPositions()) {
-            totalValue += position.value(marketState);
+            total = Checks.result(total + position.value(state), "portfolio value");
         }
-
-        return totalValue;
+        return total;
     }
 }
